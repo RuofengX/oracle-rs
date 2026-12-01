@@ -15,7 +15,9 @@ use std::collections::HashMap;
 
 use crate::buffer::{ReadBuffer, WriteBuffer};
 use crate::capabilities::Capabilities;
-use crate::constants::{auth_mode, verifier_type, FunctionCode, MessageType, PacketType, PACKET_HEADER_SIZE};
+use crate::constants::{
+    auth_mode, verifier_type, FunctionCode, MessageType, PacketType, PACKET_HEADER_SIZE,
+};
 use crate::crypto::{
     decrypt_cbc_192, decrypt_cbc_256, encrypt_cbc_192, encrypt_cbc_256_pkcs7,
     generate_11g_combo_key, generate_11g_password_hash, generate_12c_combo_key,
@@ -126,11 +128,7 @@ pub enum AuthPhase {
 
 impl AuthMessage {
     /// Create a new authentication message
-    pub fn new(
-        username: &str,
-        password: &[u8],
-        service_name: &str,
-    ) -> Self {
+    pub fn new(username: &str, password: &[u8], service_name: &str) -> Self {
         Self {
             username: username.to_uppercase(),
             password: password.to_vec(),
@@ -142,7 +140,12 @@ impl AuthMessage {
             client_session_key: None,
             terminal: std::env::var("TERM").unwrap_or_else(|_| "unknown".to_string()),
             program: std::env::current_exe()
-                .map(|p| p.file_name().unwrap_or_default().to_string_lossy().to_string())
+                .map(|p| {
+                    p.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_string()
+                })
                 .unwrap_or_else(|_| "oracle-rs".to_string()),
             machine: hostname::get()
                 .map(|h| h.to_string_lossy().to_string())
@@ -194,7 +197,9 @@ impl AuthMessage {
         match self.phase {
             AuthPhase::One => self.build_phase_one(caps, large_sdu),
             AuthPhase::Two => self.build_phase_two(caps, large_sdu),
-            AuthPhase::Complete => Err(Error::Protocol("Authentication already complete".to_string())),
+            AuthPhase::Complete => Err(Error::Protocol(
+                "Authentication already complete".to_string(),
+            )),
         }
     }
 
@@ -276,7 +281,9 @@ impl AuthMessage {
     fn build_phase_two(&self, caps: &Capabilities, large_sdu: bool) -> Result<Bytes> {
         // This requires session data from phase one response
         let encoded_password = self.encode_password()?;
-        let session_key = self.client_session_key.as_ref()
+        let session_key = self
+            .client_session_key
+            .as_ref()
             .ok_or_else(|| Error::Protocol("Client session key not generated".to_string()))?;
 
         let mut buf = WriteBuffer::with_capacity(1024);
@@ -342,7 +349,11 @@ impl AuthMessage {
         // Session key (client portion)
         let session_key_hex = hex::encode_upper(session_key);
         // For 12c, use first 64 chars; for 11g, use first 96 chars
-        let key_len = if self.verifier_type == verifier_type::V12C { 64 } else { 96 };
+        let key_len = if self.verifier_type == verifier_type::V12C {
+            64
+        } else {
+            96
+        };
         let key_str = &session_key_hex[..key_len.min(session_key_hex.len())];
         self.write_key_value(&mut buf, "AUTH_SESSKEY", key_str, 1)?;
 
@@ -417,7 +428,9 @@ impl AuthMessage {
         // Read message type
         let msg_type = buf.read_u8()?;
         if msg_type == MessageType::Error as u8 {
-            return Err(Error::AuthenticationFailed("Server returned error".to_string()));
+            return Err(Error::AuthenticationFailed(
+                "Server returned error".to_string(),
+            ));
         }
 
         // Parse return parameters
@@ -463,50 +476,36 @@ impl AuthMessage {
         Ok(())
     }
 
-    /// Read a string in AUTH response format: indicator + length + length_confirm + data
+    /// Read a string from the AUTH response in ub4 + bytes_with_length format.
     ///
-    /// The indicator byte can be:
-    /// - 0: absent/empty string
-    /// - 1: string follows (length + length_confirm + data)
-    /// - 2: extra sub-indicator byte follows (used by Oracle 19c+)
+    /// Matches python-oracledb's `read_str_with_length`:
+    /// 1. Read a ub4 (variable-length u32) for the declared length
+    /// 2. If non-zero, read length-prefixed bytes for the actual string data
     fn read_auth_string(buf: &mut ReadBuffer) -> Result<String> {
-        let indicator = buf.read_u8()?;
-        if indicator == 0 {
+        let declared_len = buf.read_ub4()?;
+        if declared_len == 0 {
             return Ok(String::new());
         }
-
-        // Oracle 19c+ may use indicator=2, which prepends a sub-indicator byte
-        if indicator == 2 {
-            let sub_indicator = buf.read_u8()?;
-            if sub_indicator == 0 {
-                return Ok(String::new());
-            }
+        match buf.read_bytes_with_length()? {
+            Some(bytes) => Ok(String::from_utf8_lossy(&bytes).to_string()),
+            None => Ok(String::new()),
         }
-
-        // Read length and length confirmation
-        let len = buf.read_u8()? as usize;
-        let len_confirm = buf.read_u8()? as usize;
-
-        // Oracle 19c encodes the length differently (len can be len_confirm * 3).
-        // len_confirm is the actual byte count of the data that follows.
-        let actual_len = if len != len_confirm { len_confirm } else { len };
-
-        if actual_len == 0 {
-            return Ok(String::new());
-        }
-
-        let bytes = buf.read_bytes_vec(actual_len)?;
-        Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 
     /// Generate the verifier (session keys and combo key)
     fn generate_verifier(&mut self) -> Result<()> {
-        let vfr_data = self.session_data.auth_vfr_data.as_ref()
+        let vfr_data = self
+            .session_data
+            .auth_vfr_data
+            .as_ref()
             .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_VFR_DATA".to_string()))?;
         let vfr_bytes = hex::decode(vfr_data)
             .map_err(|e| Error::Protocol(format!("Invalid AUTH_VFR_DATA hex: {}", e)))?;
 
-        let server_key = self.session_data.auth_sesskey.as_ref()
+        let server_key = self
+            .session_data
+            .auth_sesskey
+            .as_ref()
             .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_SESSKEY".to_string()))?;
         let server_key_bytes = hex::decode(server_key)
             .map_err(|e| Error::Protocol(format!("Invalid AUTH_SESSKEY hex: {}", e)))?;
@@ -522,8 +521,9 @@ impl AuthMessage {
 
     /// Generate 12c verifier
     fn generate_12c_verifier(&mut self, vfr_data: &[u8], server_key: &[u8]) -> Result<()> {
-        let iterations = self.session_data.auth_pbkdf2_vgen_count
-            .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_PBKDF2_VGEN_COUNT".to_string()))?;
+        let iterations = self.session_data.auth_pbkdf2_vgen_count.ok_or_else(|| {
+            Error::AuthenticationFailed("Missing AUTH_PBKDF2_VGEN_COUNT".to_string())
+        })?;
 
         // Generate password hash
         let password_hash = generate_12c_password_hash(&self.password, vfr_data, iterations);
@@ -539,12 +539,18 @@ impl AuthMessage {
         self.client_session_key = Some(encrypted_client_key);
 
         // Generate combo key
-        let csk_salt = self.session_data.auth_pbkdf2_csk_salt.as_ref()
-            .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_PBKDF2_CSK_SALT".to_string()))?;
+        let csk_salt = self
+            .session_data
+            .auth_pbkdf2_csk_salt
+            .as_ref()
+            .ok_or_else(|| {
+                Error::AuthenticationFailed("Missing AUTH_PBKDF2_CSK_SALT".to_string())
+            })?;
         let csk_salt_bytes = hex::decode(csk_salt)
             .map_err(|e| Error::Protocol(format!("Invalid CSK_SALT hex: {}", e)))?;
-        let sder_count = self.session_data.auth_pbkdf2_sder_count
-            .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_PBKDF2_SDER_COUNT".to_string()))?;
+        let sder_count = self.session_data.auth_pbkdf2_sder_count.ok_or_else(|| {
+            Error::AuthenticationFailed("Missing AUTH_PBKDF2_SDER_COUNT".to_string())
+        })?;
 
         self.combo_key = Some(generate_12c_combo_key(
             &session_key_part_a,
@@ -582,7 +588,9 @@ impl AuthMessage {
 
     /// Encrypt the password using the combo key
     fn encode_password(&self) -> Result<String> {
-        let combo_key = self.combo_key.as_ref()
+        let combo_key = self
+            .combo_key
+            .as_ref()
             .ok_or_else(|| Error::Protocol("Combo key not generated".to_string()))?;
 
         // Add random salt to password
@@ -606,16 +614,23 @@ impl AuthMessage {
             return Ok(None);
         }
 
-        let combo_key = self.combo_key.as_ref()
+        let combo_key = self
+            .combo_key
+            .as_ref()
             .ok_or_else(|| Error::Protocol("Combo key not generated".to_string()))?;
 
         // Generate speedy key data
-        let vfr_data = self.session_data.auth_vfr_data.as_ref()
+        let vfr_data = self
+            .session_data
+            .auth_vfr_data
+            .as_ref()
             .ok_or_else(|| Error::AuthenticationFailed("Missing AUTH_VFR_DATA".to_string()))?;
         let vfr_bytes = hex::decode(vfr_data)
             .map_err(|e| Error::Protocol(format!("Invalid AUTH_VFR_DATA hex: {}", e)))?;
 
-        let iterations = self.session_data.auth_pbkdf2_vgen_count
+        let iterations = self
+            .session_data
+            .auth_pbkdf2_vgen_count
             .ok_or_else(|| Error::AuthenticationFailed("Missing iterations".to_string()))?;
 
         // Create salt for password key derivation
@@ -635,7 +650,9 @@ impl AuthMessage {
     /// Verify server response after phase two
     fn verify_server_response(&self) -> Result<()> {
         if let Some(response) = &self.session_data.auth_svr_response {
-            let combo_key = self.combo_key.as_ref()
+            let combo_key = self
+                .combo_key
+                .as_ref()
                 .ok_or_else(|| Error::Protocol("Combo key not available".to_string()))?;
 
             let encrypted = hex::decode(response)
@@ -651,7 +668,9 @@ impl AuthMessage {
             if decrypted.len() >= 32 && &decrypted[16..32] == b"SERVER_TO_CLIENT" {
                 Ok(())
             } else {
-                Err(Error::AuthenticationFailed("Invalid server response".to_string()))
+                Err(Error::AuthenticationFailed(
+                    "Invalid server response".to_string(),
+                ))
             }
         } else {
             // No response to verify (older servers may not send this)
@@ -738,7 +757,10 @@ mod tests {
         assert_eq!(packet[4], PacketType::Data as u8);
 
         // Verify function code
-        assert_eq!(packet[PACKET_HEADER_SIZE + 3], FunctionCode::AuthPhaseOne as u8);
+        assert_eq!(
+            packet[PACKET_HEADER_SIZE + 3],
+            FunctionCode::AuthPhaseOne as u8
+        );
     }
 
     #[test]
@@ -751,8 +773,8 @@ mod tests {
     }
 
     #[test]
-    fn test_read_auth_string_indicator_0() {
-        // indicator=0 means empty/absent
+    fn test_read_auth_string_zero_length() {
+        // ub4(0) = [0x00] → empty string
         let data = [0x00];
         let mut buf = ReadBuffer::from_slice(&data);
         let result = AuthMessage::read_auth_string(&mut buf).unwrap();
@@ -760,8 +782,8 @@ mod tests {
     }
 
     #[test]
-    fn test_read_auth_string_indicator_1() {
-        // indicator=1, len=5, len_confirm=5, data="HELLO"
+    fn test_read_auth_string_with_data() {
+        // ub4(5) = [0x01, 0x05], then bytes_with_length: [0x05, "HELLO"]
         let data = [0x01, 0x05, 0x05, b'H', b'E', b'L', b'L', b'O'];
         let mut buf = ReadBuffer::from_slice(&data);
         let result = AuthMessage::read_auth_string(&mut buf).unwrap();
@@ -769,37 +791,9 @@ mod tests {
     }
 
     #[test]
-    fn test_read_auth_string_indicator_2_with_data() {
-        // indicator=2, sub_indicator=1, len=3, len_confirm=3, data="ABC"
-        let data = [0x02, 0x01, 0x03, 0x03, b'A', b'B', b'C'];
-        let mut buf = ReadBuffer::from_slice(&data);
-        let result = AuthMessage::read_auth_string(&mut buf).unwrap();
-        assert_eq!(result, "ABC");
-    }
-
-    #[test]
-    fn test_read_auth_string_indicator_2_absent() {
-        // indicator=2, sub_indicator=0 means absent
-        let data = [0x02, 0x00];
-        let mut buf = ReadBuffer::from_slice(&data);
-        let result = AuthMessage::read_auth_string(&mut buf).unwrap();
-        assert_eq!(result, "");
-    }
-
-    #[test]
-    fn test_read_auth_string_length_mismatch() {
-        // Oracle 19c: len != len_confirm, use len_confirm as actual length
-        // len=9 (3*3), len_confirm=3, data="XYZ"
-        let data = [0x01, 0x09, 0x03, b'X', b'Y', b'Z'];
-        let mut buf = ReadBuffer::from_slice(&data);
-        let result = AuthMessage::read_auth_string(&mut buf).unwrap();
-        assert_eq!(result, "XYZ");
-    }
-
-    #[test]
-    fn test_read_auth_string_empty_data() {
-        // indicator=1, len=0, len_confirm=0
-        let data = [0x01, 0x00, 0x00];
+    fn test_read_auth_string_null_bytes() {
+        // ub4(5) = [0x01, 0x05], then bytes_with_length returns NULL: [0xFF]
+        let data = [0x01, 0x05, 0xFF];
         let mut buf = ReadBuffer::from_slice(&data);
         let result = AuthMessage::read_auth_string(&mut buf).unwrap();
         assert_eq!(result, "");
